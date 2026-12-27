@@ -80,24 +80,29 @@ describe('Phase 11 — Redis Pub/Sub & Distributed Coordination', () => {
   });
 
   it('enforces single simulator leader lease with monotonically increasing fencing token', async () => {
-    const matchId = 'demo';
+    const matchId = `lease-test-${Date.now()}`;
     const ownerA = `test-owner-a-${Date.now()}`;
     const ownerB = `test-owner-b-${Date.now()}`;
+    await prisma.match.create({
+      data: {
+        id: matchId,
+        title: `Lease Test ${matchId}`,
+        homeTeamId: 'team-coastal-comets',
+        awayTeamId: 'team-deccan-strikers',
+      },
+    });
     try {
       const first = await tryAcquireOrRenewSimulatorLease(matchId, ownerA, 3_000);
       expect(first.acquired).toBe(true);
       expect(await verifySimulatorLeaseOwnership(matchId, ownerA, first.fencingToken)).toBe(true);
 
       const rival = await tryAcquireOrRenewSimulatorLease(matchId, ownerB, 3_000);
-      // Either ownerA holds it OR an already-active live backend owns the lease; either way ownerB cannot steal it.
-      if (first.ownerId === ownerA) {
-        expect(rival.acquired).toBe(false);
-        expect(rival.ownerId).toBe(ownerA);
-      }
-      // Cleanup our test lease if we acquired it.
+      expect(rival.acquired).toBe(false);
+      expect(rival.ownerId).toBe(ownerA);
     } finally {
       await releaseSimulatorLease(matchId, ownerA);
       await releaseSimulatorLease(matchId, ownerB);
+      await prisma.match.deleteMany({ where: { id: matchId } });
     }
   });
 });

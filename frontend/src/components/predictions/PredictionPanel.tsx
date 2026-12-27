@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import axios from 'axios';
 import { Link } from 'react-router-dom';
 import { AlertCircle, CheckCircle2, Lock, Loader2, LogIn, Target } from 'lucide-react';
 import type { PredictionBucket } from '@krikbuzz/shared';
@@ -6,6 +7,7 @@ import { extractApiErrorMessage } from '../../services/authService';
 import { fetchMyPredictionState, submitMatchPrediction } from '../../services/predictionService';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useMatchStore } from '../../store/useMatchStore';
+import type { PredictionWindowState } from '../../types/match';
 
 const BUCKET_OPTIONS: Array<{ value: PredictionBucket; label: string; hint: string }> = [
   { value: '0-5', label: '0–5 Runs', hint: 'Quiet over' },
@@ -19,12 +21,16 @@ interface PredictionPanelProps {
 
 export function PredictionPanel({ matchId }: PredictionPanelProps) {
   const token = useAuthStore((s) => s.token);
+  const connectionStatus = useMatchStore((s) => s.connectionStatus);
   const scoreboard = useMatchStore((s) => s.scoreboard);
   const eligiblePrediction = useMatchStore((s) => s.eligiblePrediction);
   const lockedOver = useMatchStore((s) => s.lockedOver);
   const lastOverResult = useMatchStore((s) => s.lastOverResult);
   const myPredictions = useMatchStore((s) => s.myPredictions);
   const setMyPredictionState = useMatchStore((s) => s.setMyPredictionState);
+  const applyAuthoritativePredictionWindow = useMatchStore(
+    (s) => s.applyAuthoritativePredictionWindow,
+  );
   const upsertMyPrediction = useMatchStore((s) => s.upsertMyPrediction);
   const clearMyPredictions = useMatchStore((s) => s.clearMyPredictions);
 
@@ -32,6 +38,7 @@ export function PredictionPanel({ matchId }: PredictionPanelProps) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const preserveErrorOnNextWindowRef = useRef(false);
 
   useEffect(() => {
     if (!token) {
@@ -59,6 +66,23 @@ export function PredictionPanel({ matchId }: PredictionPanelProps) {
       ? { cycle: scoreboard.cycle, innings: scoreboard.inningsNumber, over: 1 }
       : null);
 
+  const windowKey = target ? `${target.cycle}:${target.innings}:${target.over}` : 'none';
+  const prevWindowKeyRef = useRef(windowKey);
+
+  // Clear stale selection, success, and previous-over errors whenever the prediction window changes.
+  useEffect(() => {
+    if (prevWindowKeyRef.current !== windowKey) {
+      prevWindowKeyRef.current = windowKey;
+      setSelectedBucket(null);
+      setSuccessMessage(null);
+      if (preserveErrorOnNextWindowRef.current) {
+        preserveErrorOnNextWindowRef.current = false;
+      } else {
+        setErrorMessage(null);
+      }
+    }
+  }, [windowKey]);
+
   const submittedForTarget = target
     ? myPredictions.find(
         (p) =>
@@ -72,8 +96,10 @@ export function PredictionPanel({ matchId }: PredictionPanelProps) {
         lockedOver &&
         lockedOver.cycle === target.cycle &&
         lockedOver.innings === target.innings &&
-        lockedOver.over === target.over,
+        target.over <= lockedOver.over,
     ) || !target;
+
+  const isOffline = connectionStatus === 'offline';
 
   const lastResultUserPrediction = lastOverResult
     ? myPredictions.find(
@@ -85,7 +111,7 @@ export function PredictionPanel({ matchId }: PredictionPanelProps) {
     : undefined;
 
   async function handleSubmit() {
-    if (!target || !selectedBucket || submittedForTarget || isTargetLocked) {
+    if (!target || !selectedBucket || submittedForTarget || isTargetLocked || isOffline) {
       return;
     }
     setErrorMessage(null);
@@ -101,7 +127,62 @@ export function PredictionPanel({ matchId }: PredictionPanelProps) {
       setSuccessMessage(`Prediction saved: ${saved.bucket} runs for Over ${saved.over}.`);
       setSelectedBucket(null);
     } catch (err) {
-      setErrorMessage(extractApiErrorMessage(err, 'Unable to submit prediction.'));
+      const msg = extractApiErrorMessage(err, 'Unable to submit prediction.');
+      setErrorMessage(msg);
+
+      if (axios.isAxiosError(err) && err.response?.status === 409) {
+        const details = (
+          err.response.data as {
+            error?: {
+              code?: string;
+              details?: Partial<PredictionWindowState>;
+            };
+          }
+        )?.error?.details;
+
+        // Immediately sync UI to the backend's authoritative window on 409 (never auto-submit for another over).
+        if (
+          details &&
+          typeof details.cycle === 'number' &&
+          typeof details.innings === 'number' &&
+          typeof details.lastSeq === 'number' &&
+          typeof details.totalOvers === 'number'
+        ) {
+          const nextKey =
+            details.eligibleOver !== null && details.eligibleOver !== undefined
+              ? `${details.cycle}:${details.innings}:${details.eligibleOver}`
+              : 'none';
+          if (nextKey !== windowKey) {
+            preserveErrorOnNextWindowRef.current = true;
+          }
+          applyAuthoritativePredictionWindow({
+            cycle: details.cycle,
+            innings: details.innings,
+            eligibleOver: details.eligibleOver ?? null,
+            lockedOver: details.lockedOver ?? null,
+            totalOvers: details.totalOvers,
+            lastSeq: details.lastSeq,
+          });
+        }
+        setSelectedBucket(null);
+
+        if (token) {
+          void fetchMyPredictionState(matchId)
+            .then((fresh) => {
+              const freshKey =
+                fresh.eligibleOver !== null
+                  ? `${fresh.cycle}:${fresh.innings}:${fresh.eligibleOver}`
+                  : 'none';
+              if (freshKey !== windowKey && freshKey !== prevWindowKeyRef.current) {
+                preserveErrorOnNextWindowRef.current = true;
+              }
+              setMyPredictionState(fresh);
+            })
+            .catch(() => {
+              // Ignore follow-up refresh failures; user still sees the authoritative error message.
+            });
+        }
+      }
     } finally {
       setIsSubmitting(false);
     }
@@ -218,7 +299,7 @@ export function PredictionPanel({ matchId }: PredictionPanelProps) {
                     <button
                       key={value}
                       type="button"
-                      disabled={isTargetLocked || isSubmitting}
+                      disabled={isTargetLocked || isSubmitting || isOffline}
                       aria-pressed={isSelected}
                       onClick={() => setSelectedBucket(value)}
                       className={`flex flex-col items-center justify-center rounded-xl border px-2 py-3 text-center transition disabled:cursor-not-allowed disabled:opacity-45 ${
@@ -236,7 +317,7 @@ export function PredictionPanel({ matchId }: PredictionPanelProps) {
 
               <button
                 type="button"
-                disabled={!selectedBucket || isTargetLocked || isSubmitting}
+                disabled={!selectedBucket || isTargetLocked || isSubmitting || isOffline}
                 onClick={() => void handleSubmit()}
                 className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#20D995] px-4 py-2.5 text-sm font-bold text-[#080F1E] transition hover:bg-[#20D995]/90 disabled:cursor-not-allowed disabled:opacity-45"
               >

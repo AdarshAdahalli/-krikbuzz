@@ -266,11 +266,14 @@ export function useMatchWebSocket(matchId: string) {
           typeof parsed.innings === 'number' &&
           typeof parsed.over === 'number'
         ) {
-          useMatchStore.getState().setPredictionOpen({
-            cycle: parsed.cycle,
-            innings: parsed.innings,
-            over: parsed.over,
-          });
+          useMatchStore.getState().setPredictionOpen(
+            {
+              cycle: parsed.cycle,
+              innings: parsed.innings,
+              over: parsed.over,
+            },
+            typeof parsed.lastSeq === 'number' ? parsed.lastSeq : undefined,
+          );
           return;
         }
 
@@ -280,11 +283,14 @@ export function useMatchWebSocket(matchId: string) {
           typeof parsed.innings === 'number' &&
           typeof parsed.over === 'number'
         ) {
-          useMatchStore.getState().setPredictionLocked({
-            cycle: parsed.cycle,
-            innings: parsed.innings,
-            over: parsed.over,
-          });
+          useMatchStore.getState().setPredictionLocked(
+            {
+              cycle: parsed.cycle,
+              innings: parsed.innings,
+              over: parsed.over,
+            },
+            typeof parsed.lastSeq === 'number' ? parsed.lastSeq : undefined,
+          );
           return;
         }
 

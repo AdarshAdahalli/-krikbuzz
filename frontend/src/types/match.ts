@@ -13,6 +13,15 @@ export interface PredictionTarget {
   over: number;
 }
 
+export interface PredictionWindowState {
+  cycle: number;
+  innings: number;
+  eligibleOver: number | null;
+  lockedOver: number | null;
+  totalOvers: number;
+  lastSeq: number;
+}
+
 export interface OverResultSummary {
   cycle: number;
   innings: number;
@@ -112,6 +121,7 @@ export interface LiveScoreboard {
   bowler: LivePlayerRef | null;
   lastSeq: number;
   lastResult: string | null;
+  predictionWindow?: PredictionWindowState;
 }
 
 export interface LiveBall {

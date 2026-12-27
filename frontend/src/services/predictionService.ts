@@ -8,6 +8,10 @@ export interface MyPredictionStateResponse {
   innings: number;
   eligibleOver: number | null;
   lockedOver: number | null;
+  totalOvers?: number;
+  currentOver?: number;
+  ballsInCurrentOver?: number;
+  lastSeq?: number;
   predictions: UserPredictionRecord[];
 }
 

@@ -3,6 +3,7 @@ import { DEMO_MATCH_ID } from '@krikbuzz/shared';
 import { env } from '../config/env.js';
 import { prisma } from '../config/prisma.js';
 import { redisBus } from '../services/redisBus.js';
+import { computeOverEligibility } from '../services/predictionService.js';
 import {
   releaseSimulatorLease,
   tryAcquireOrRenewSimulatorLease,
@@ -106,6 +107,14 @@ export interface SerializedScoreboard {
   bowler: { id: string; name: string; role: string } | null;
   lastSeq: number;
   lastResult: string | null;
+  predictionWindow?: {
+    cycle: number;
+    innings: number;
+    eligibleOver: number | null;
+    lockedOver: number | null;
+    totalOvers: number;
+    lastSeq: number;
+  };
 }
 
 export interface SimulationResult {
@@ -213,6 +222,7 @@ function buildScoreboard(params: {
   battingTeam: Team;
   bowlingTeam: Team;
   playerLookup: Map<string, { id: string; name: string; role: string }>;
+  predictionWindow?: SerializedScoreboard['predictionWindow'];
 }): SerializedScoreboard {
   const { innings, totalOvers } = params;
   const maxLegalBalls = totalOvers * BALLS_PER_OVER;
@@ -262,6 +272,7 @@ function buildScoreboard(params: {
     bowler: bowler ? { id: bowler.id, name: bowler.name, role: bowler.role } : null,
     lastSeq: params.lastSeq,
     lastResult: params.lastResult,
+    ...(params.predictionWindow ? { predictionWindow: params.predictionWindow } : {}),
   };
 }
 
@@ -811,6 +822,46 @@ export async function simulateSingleDelivery(
         playerLookup.get(createdBall.bowlerId)?.name ?? createdBall.bowlerId,
       );
 
+      const predictionWindow: SerializedScoreboard['predictionWindow'] = computation.inningsCompleted
+        ? activeInnings.inningsNumber === 1
+          ? {
+              cycle: cycle.cycleNumber,
+              innings: 2,
+              eligibleOver: 1,
+              lockedOver: null,
+              totalOvers: match.totalOvers,
+              lastSeq: seq,
+            }
+          : match.isAlwaysLive
+            ? {
+                cycle: nextCycleNumber,
+                innings: 1,
+                eligibleOver: 1,
+                lockedOver: null,
+                totalOvers: match.totalOvers,
+                lastSeq: seq,
+              }
+            : {
+                cycle: cycle.cycleNumber,
+                innings: activeInnings.inningsNumber,
+                eligibleOver: null,
+                lockedOver: computation.overNumber,
+                totalOvers: match.totalOvers,
+                lastSeq: seq,
+              }
+        : {
+            cycle: cycle.cycleNumber,
+            innings: activeInnings.inningsNumber,
+            ...computeOverEligibility({
+              legalBalls: computation.nextState.legalBalls,
+              totalOvers: match.totalOvers,
+              ballsInCurrentOver: computation.nextState.currentOverBallCount,
+              inningsCompleted: false,
+            }),
+            totalOvers: match.totalOvers,
+            lastSeq: seq,
+          };
+
       const scoreboard = buildScoreboard({
         matchId: match.id,
         totalOvers: match.totalOvers,
@@ -822,6 +873,7 @@ export async function simulateSingleDelivery(
         battingTeam,
         bowlingTeam,
         playerLookup,
+        predictionWindow,
       });
 
       return {
@@ -931,6 +983,29 @@ export async function getMatchScoreboardSnapshot(
   const bowlingTeam =
     activeInnings?.bowlingTeamId === match.homeTeamId ? match.homeTeam : match.awayTeam;
 
+  const currentOverForWindow = activeInnings
+    ? Math.floor(activeInnings.legalBalls / BALLS_PER_OVER) + 1
+    : 1;
+  const ballsInCurrentOver = activeInnings
+    ? await prisma.ball.count({
+        where: { inningsId: activeInnings.id, overNumber: currentOverForWindow },
+      })
+    : 0;
+  const predictionWindow = activeInnings
+    ? {
+        cycle: activeCycle?.cycleNumber ?? match.currentCycleNumber,
+        innings: match.currentInningsNumber,
+        ...computeOverEligibility({
+          legalBalls: activeInnings.legalBalls,
+          totalOvers: match.totalOvers,
+          ballsInCurrentOver,
+          inningsCompleted: activeInnings.isCompleted,
+        }),
+        totalOvers: match.totalOvers,
+        lastSeq: match.lastSeq,
+      }
+    : undefined;
+
   const scoreboard = activeInnings
     ? buildScoreboard({
         matchId: match.id,
@@ -943,6 +1018,7 @@ export async function getMatchScoreboardSnapshot(
         battingTeam,
         bowlingTeam,
         playerLookup,
+        predictionWindow,
       })
     : null;
 

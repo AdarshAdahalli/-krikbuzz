@@ -207,18 +207,28 @@ export async function submitPrediction(
         },
       });
 
-      const { eligibleOver } = computeOverEligibility({
+      const { eligibleOver, lockedOver } = computeOverEligibility({
         legalBalls: activeInnings.legalBalls,
         totalOvers: match.totalOvers,
         ballsInCurrentOver,
         inningsCompleted: activeInnings.isCompleted,
       });
 
+      const authoritativeWindow = {
+        cycle: activeCycle.cycleNumber,
+        innings: match.currentInningsNumber,
+        eligibleOver,
+        lockedOver,
+        totalOvers: match.totalOvers,
+        lastSeq: match.lastSeq,
+      };
+
       if (eligibleOver === null) {
         throw new AppError(
           409,
           'PREDICTION_LOCKED',
           'Predictions are locked for the remainder of this innings',
+          authoritativeWindow,
         );
       }
 
@@ -227,6 +237,7 @@ export async function submitPrediction(
           409,
           'PREDICTION_LOCKED',
           `Predictions for innings ${input.innings} over ${input.over} are locked`,
+          authoritativeWindow,
         );
       }
 
@@ -235,6 +246,7 @@ export async function submitPrediction(
           409,
           'OVER_NOT_OPEN',
           `Only over ${eligibleOver} is currently open for predictions in innings ${input.innings}`,
+          authoritativeWindow,
         );
       }
 
@@ -291,75 +303,85 @@ export async function submitPrediction(
 }
 
 export async function getUserPredictionState(userId: string, matchId: string) {
-  const match = await prisma.match.findUnique({
-    where: { id: matchId },
-    include: {
-      cycles: {
-        orderBy: { cycleNumber: 'desc' },
-        take: 1,
-        include: {
-          innings: { orderBy: { inningsNumber: 'asc' } },
+  return prisma.$transaction(async (tx) => {
+    const match = await tx.match.findUnique({
+      where: { id: matchId },
+      include: {
+        cycles: {
+          orderBy: { cycleNumber: 'desc' },
+          take: 1,
+          include: {
+            innings: { orderBy: { inningsNumber: 'asc' } },
+          },
         },
       },
-    },
-  });
+    });
 
-  if (!match) {
-    throw new AppError(404, 'MATCH_NOT_FOUND', `Match "${matchId}" not found`);
-  }
+    if (!match) {
+      throw new AppError(404, 'MATCH_NOT_FOUND', `Match "${matchId}" not found`);
+    }
 
-  const activeCycle = match.cycles.find((c) => c.cycleNumber === match.currentCycleNumber);
-  if (!activeCycle) {
+    const activeCycle = match.cycles.find((c) => c.cycleNumber === match.currentCycleNumber);
+    if (!activeCycle) {
+      return {
+        matchId,
+        cycle: match.currentCycleNumber,
+        innings: match.currentInningsNumber,
+        eligibleOver: null,
+        lockedOver: null,
+        totalOvers: match.totalOvers,
+        currentOver: 1,
+        ballsInCurrentOver: 0,
+        lastSeq: match.lastSeq,
+        predictions: [] as SerializedPrediction[],
+      };
+    }
+
+    const activeInnings = activeCycle.innings.find(
+      (i) => i.inningsNumber === match.currentInningsNumber,
+    );
+    const currentOver = activeInnings
+      ? Math.floor(activeInnings.legalBalls / BALLS_PER_OVER) + 1
+      : 1;
+
+    const [ballsInCurrentOver, predictions] = await Promise.all([
+      activeInnings
+        ? tx.ball.count({
+            where: { inningsId: activeInnings.id, overNumber: currentOver },
+          })
+        : Promise.resolve(0),
+      tx.prediction.findMany({
+        where: {
+          userId,
+          matchId,
+          cycleId: activeCycle.id,
+        },
+        orderBy: [{ inningsNumber: 'asc' }, { overNumber: 'asc' }],
+      }),
+    ]);
+
+    const { eligibleOver, lockedOver } = activeInnings
+      ? computeOverEligibility({
+          legalBalls: activeInnings.legalBalls,
+          totalOvers: match.totalOvers,
+          ballsInCurrentOver,
+          inningsCompleted: activeInnings.isCompleted,
+        })
+      : { eligibleOver: null, lockedOver: null };
+
     return {
       matchId,
-      cycle: match.currentCycleNumber,
+      cycle: activeCycle.cycleNumber,
       innings: match.currentInningsNumber,
-      eligibleOver: null,
-      lockedOver: null,
-      predictions: [] as SerializedPrediction[],
+      eligibleOver,
+      lockedOver,
+      totalOvers: match.totalOvers,
+      currentOver,
+      ballsInCurrentOver,
+      lastSeq: match.lastSeq,
+      predictions: predictions.map((p) => serializePrediction(p, activeCycle.cycleNumber)),
     };
-  }
-
-  const activeInnings = activeCycle.innings.find(
-    (i) => i.inningsNumber === match.currentInningsNumber,
-  );
-  const currentOver = activeInnings
-    ? Math.floor(activeInnings.legalBalls / BALLS_PER_OVER) + 1
-    : 1;
-
-  const [ballsInCurrentOver, predictions] = await Promise.all([
-    activeInnings
-      ? prisma.ball.count({
-          where: { inningsId: activeInnings.id, overNumber: currentOver },
-        })
-      : Promise.resolve(0),
-    prisma.prediction.findMany({
-      where: {
-        userId,
-        matchId,
-        cycleId: activeCycle.id,
-      },
-      orderBy: [{ inningsNumber: 'asc' }, { overNumber: 'asc' }],
-    }),
-  ]);
-
-  const { eligibleOver, lockedOver } = activeInnings
-    ? computeOverEligibility({
-        legalBalls: activeInnings.legalBalls,
-        totalOvers: match.totalOvers,
-        ballsInCurrentOver,
-        inningsCompleted: activeInnings.isCompleted,
-      })
-    : { eligibleOver: null, lockedOver: null };
-
-  return {
-    matchId,
-    cycle: activeCycle.cycleNumber,
-    innings: match.currentInningsNumber,
-    eligibleOver,
-    lockedOver,
-    predictions: predictions.map((p) => serializePrediction(p, activeCycle.cycleNumber)),
-  };
+  });
 }
 
 export async function getMatchLeaderboard(

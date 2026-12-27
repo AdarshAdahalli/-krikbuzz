@@ -140,6 +140,7 @@ export class MatchWebSocketHub {
       cycle: event.cycleNumber,
       innings: event.inningsNumber,
       over: event.overNumber,
+      lastSeq: event.seq,
     });
     if (event.overNumber < DEFAULT_TOTAL_OVERS) {
       this.broadcastMatchEvent(event.matchId, {
@@ -148,6 +149,7 @@ export class MatchWebSocketHub {
         cycle: event.cycleNumber,
         innings: event.inningsNumber,
         over: event.overNumber + 1,
+        lastSeq: event.seq,
       });
     }
   };
@@ -174,6 +176,7 @@ export class MatchWebSocketHub {
         cycle: event.nextCycleNumber,
         innings: 1,
         over: 1,
+        lastSeq: event.seq,
       });
     }
   };
@@ -349,6 +352,7 @@ export class MatchWebSocketHub {
           cycle: event.cycleNumber,
           innings: 2,
           over: 1,
+          lastSeq: event.seq,
         });
       }
     } catch (err) {

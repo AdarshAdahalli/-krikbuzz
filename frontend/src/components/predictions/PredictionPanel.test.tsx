@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { AxiosError, AxiosHeaders } from 'axios';
 import { MemoryRouter } from 'react-router-dom';
 import { PredictionPanel } from './PredictionPanel';
 import * as predictionService from '../../services/predictionService';
@@ -98,5 +99,203 @@ describe('PredictionPanel', () => {
     );
 
     expect((await screen.findAllByText('Predictions Locked')).length).toBeGreaterThan(0);
+  });
+
+  it('refreshes authoritative eligibility on HTTP 409 PREDICTION_LOCKED without auto-submitting', async () => {
+    useAuthStore.getState().setSession({
+      token: 'jwt-test',
+      user: { id: 'u1', name: 'Test Fan', email: 'fan@example.com', role: 'FAN' },
+    });
+    useMatchStore.getState().setPredictionOpen({ cycle: 1, innings: 1, over: 13 }, 100);
+
+    const fetchSpy = vi
+      .spyOn(predictionService, 'fetchMyPredictionState')
+      .mockResolvedValueOnce({
+        matchId: 'demo',
+        cycle: 1,
+        innings: 1,
+        eligibleOver: 13,
+        lockedOver: 12,
+        lastSeq: 100,
+        predictions: [],
+      })
+      .mockResolvedValueOnce({
+        matchId: 'demo',
+        cycle: 1,
+        innings: 1,
+        eligibleOver: 14,
+        lockedOver: 13,
+        lastSeq: 101,
+        predictions: [],
+      });
+
+    const err409 = new AxiosError(
+      'Request failed',
+      '409',
+      undefined,
+      undefined,
+      {
+        status: 409,
+        statusText: 'Conflict',
+        headers: {},
+        config: { headers: new AxiosHeaders() },
+        data: {
+          error: {
+            code: 'PREDICTION_LOCKED',
+            message: 'Predictions for innings 1 over 13 are locked',
+            details: {
+              cycle: 1,
+              innings: 1,
+              eligibleOver: 14,
+              lockedOver: 13,
+              totalOvers: 20,
+              lastSeq: 101,
+            },
+          },
+        },
+      },
+    );
+    const submitSpy = vi.spyOn(predictionService, 'submitMatchPrediction').mockRejectedValue(err409);
+
+    render(
+      <MemoryRouter>
+        <PredictionPanel matchId="demo" />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText(/Inn 1 · Over 13 Open/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /6–10 runs/i }));
+    fireEvent.click(screen.getByRole('button', { name: /submit prediction/i }));
+
+    expect(
+      await screen.findByText(/Predictions for innings 1 over 13 are locked/i),
+    ).toBeInTheDocument();
+    expect(await screen.findByText(/Inn 1 · Over 14 Open/i)).toBeInTheDocument();
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    // Must NEVER auto-submit for Over 14.
+    expect(submitSpy).toHaveBeenCalledTimes(1);
+
+    // Moving to Over 15 clears the stale Over 13 error.
+    useMatchStore.getState().setPredictionOpen({ cycle: 1, innings: 1, over: 15 }, 107);
+    await waitFor(() => {
+      expect(
+        screen.queryByText(/Predictions for innings 1 over 13 are locked/i),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getByText(/Inn 1 · Over 15 Open/i)).toBeInTheDocument();
+  });
+
+  it('ignores stale prediction_open and stale REST /predictions/me responses', () => {
+    const store = useMatchStore.getState();
+    store.resetMatch('demo');
+    store.setPredictionOpen({ cycle: 47, innings: 1, over: 14 }, 200);
+    store.setPredictionLocked({ cycle: 47, innings: 1, over: 13 }, 200);
+
+    // Stale WS prediction_open for over 13 must NOT overwrite over 14.
+    store.setPredictionOpen({ cycle: 47, innings: 1, over: 13 }, 199);
+    expect(useMatchStore.getState().eligiblePrediction?.over).toBe(14);
+
+    // Stale WS prediction_open with no seq for an already-locked over must NOT reopen it.
+    store.setPredictionOpen({ cycle: 47, innings: 1, over: 13 });
+    expect(useMatchStore.getState().eligiblePrediction?.over).toBe(14);
+
+    // Stale REST response (lastSeq 195 < 200) must NOT roll eligible over back to 13.
+    store.setMyPredictionState({
+      cycle: 47,
+      innings: 1,
+      eligibleOver: 13,
+      lockedOver: 12,
+      lastSeq: 195,
+      predictions: [],
+    });
+    expect(useMatchStore.getState().eligiblePrediction?.over).toBe(14);
+    expect(useMatchStore.getState().lockedOver?.over).toBe(13);
+  });
+
+  it('updates eligiblePrediction during applyBallBatch replay using authoritative predictionWindow', () => {
+    const store = useMatchStore.getState();
+    store.resetMatch('demo');
+    store.setPredictionOpen({ cycle: 1, innings: 1, over: 10 }, 50);
+
+    store.applyBallBatch(
+      [
+        {
+          type: 'ball',
+          seq: 79,
+          id: 'b-79',
+          matchId: 'demo',
+          cycle: 1,
+          innings: 1,
+          over: 14,
+          ballInOver: 1,
+          legalBallInOver: 1,
+          isLegalDelivery: true,
+          deliveryType: 'SINGLE',
+          strikerId: 'p1',
+          strikerName: 'A',
+          nonStrikerId: 'p2',
+          nonStrikerName: 'B',
+          bowlerId: 'p3',
+          bowlerName: 'C',
+          runsOffBat: 1,
+          extraRuns: 0,
+          extraType: 'NONE',
+          totalRuns: 1,
+          isBoundaryFour: false,
+          isBoundarySix: false,
+          isFreeHit: false,
+          isWicket: false,
+          dismissalType: null,
+          dismissedPlayerId: null,
+          runsAfterBall: 100,
+          wicketsAfterBall: 3,
+          legalBallsAfterBall: 79,
+          scoreAfterBall: '100/3',
+          oversAfterBall: '13.1',
+          timestamp: new Date().toISOString(),
+          scoreboard: {
+            matchId: 'demo',
+            cycle: 1,
+            status: 'LIVE',
+            inningsNumber: 1,
+            battingTeam: { id: 't1', name: 'Coastal Comets', shortName: 'CMT', primaryColor: null },
+            bowlingTeam: { id: 't2', name: 'Deccan Strikers', shortName: 'DCS', primaryColor: null },
+            runs: 100,
+            wickets: 3,
+            overs: '13.1',
+            legalBalls: 79,
+            extras: 0,
+            wides: 0,
+            noBalls: 0,
+            fours: 0,
+            sixes: 0,
+            runRate: 7.59,
+            requiredRunRate: null,
+            target: null,
+            runsNeeded: null,
+            ballsRemaining: null,
+            isFreeHit: false,
+            striker: null,
+            nonStriker: null,
+            bowler: null,
+            lastSeq: 79,
+            lastResult: null,
+            predictionWindow: {
+              cycle: 1,
+              innings: 1,
+              eligibleOver: 15,
+              lockedOver: 14,
+              totalOvers: 20,
+              lastSeq: 79,
+            },
+          },
+        },
+      ],
+      { isReplay: true },
+    );
+
+    expect(useMatchStore.getState().eligiblePrediction).toEqual({ cycle: 1, innings: 1, over: 15 });
+    expect(useMatchStore.getState().lockedOver).toEqual({ cycle: 1, innings: 1, over: 14 });
+    expect(useMatchStore.getState().predictionSyncSeq).toBe(79);
   });
 });
