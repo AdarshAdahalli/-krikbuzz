@@ -1,0 +1,493 @@
+import { create } from 'zustand';
+import type {
+  ChatMessageItem,
+  InningsSummaryItem,
+  LeaderboardRow,
+  LiveBall,
+  LiveConnectionStatus,
+  LiveScoreboard,
+  OverResultSummary,
+  PredictionTarget,
+  UserPredictionRecord,
+} from '../types/match';
+
+const MAX_FEED_BALLS = 150;
+
+export type ApplyBallOutcome = 'applied' | 'duplicate' | 'gap';
+
+interface MatchState {
+  matchId: string | null;
+  connectionStatus: LiveConnectionStatus;
+  lastError: string | null;
+  lastSeq: number;
+  lastLiveBallSeq: number;
+  scoreboard: LiveScoreboard | null;
+  balls: LiveBall[];
+  lastAnnouncement: string;
+  eligiblePrediction: PredictionTarget | null;
+  lockedOver: PredictionTarget | null;
+  lastOverResult: OverResultSummary | null;
+  myPredictions: UserPredictionRecord[];
+  leaderboard: LeaderboardRow[];
+  leaderboardCycle: number | null;
+  leaderboardLoading: boolean;
+  leaderboardError: string | null;
+  chatMessages: ChatMessageItem[];
+  chatNextCursor: string | null;
+  chatHasMore: boolean;
+  chatLoading: boolean;
+  chatError: string | null;
+  inningsSummaries: InningsSummaryItem[];
+  isShowingCachedScorecard: boolean;
+  cachedUpdatedAt: string | null;
+  resetMatch: (matchId: string) => void;
+  setConnectionStatus: (status: LiveConnectionStatus, error?: string | null) => void;
+  setScoreboardSnapshot: (scoreboard: LiveScoreboard) => void;
+  applyBallEvent: (ball: LiveBall, options?: { isReplay?: boolean }) => ApplyBallOutcome;
+  applyBallBatch: (balls: LiveBall[], options?: { isReplay?: boolean }) => void;
+  setPredictionOpen: (target: PredictionTarget) => void;
+  setPredictionLocked: (target: PredictionTarget) => void;
+  setOverResult: (result: OverResultSummary) => void;
+  setMyPredictionState: (payload: {
+    cycle: number;
+    innings: number;
+    eligibleOver: number | null;
+    lockedOver: number | null;
+    predictions: UserPredictionRecord[];
+  }) => void;
+  upsertMyPrediction: (prediction: UserPredictionRecord) => void;
+  clearMyPredictions: () => void;
+  setLeaderboard: (cycle: number, entries: LeaderboardRow[]) => void;
+  setLeaderboardLoading: (loading: boolean) => void;
+  setLeaderboardError: (error: string | null) => void;
+  setChatHistory: (messages: ChatMessageItem[], nextCursor: string | null, hasMore: boolean) => void;
+  prependChatHistory: (
+    messages: ChatMessageItem[],
+    nextCursor: string | null,
+    hasMore: boolean,
+  ) => void;
+  appendChatMessage: (message: ChatMessageItem) => void;
+  setChatLoading: (loading: boolean) => void;
+  setChatError: (error: string | null) => void;
+  applyBallCommentary: (ballSeq: number, commentary: string, source?: string | null) => void;
+  hydrateRecentCommentary: (
+    items: Array<{ seq: number; commentary?: string | null; commentarySource?: string | null }>,
+  ) => void;
+  setInningsSummaries: (summaries: InningsSummaryItem[]) => void;
+  upsertInningsSummary: (summary: InningsSummaryItem) => void;
+  setCachedScorecardFallback: (payload: {
+    scoreboard: LiveScoreboard;
+    balls: LiveBall[];
+    lastSeq: number;
+    updatedAt: string;
+  }) => void;
+  clearCachedScorecardBanner: () => void;
+}
+
+export const useMatchStore = create<MatchState>((set, get) => ({
+  matchId: null,
+  connectionStatus: 'connecting',
+  lastError: null,
+  lastSeq: 0,
+  lastLiveBallSeq: 0,
+  scoreboard: null,
+  balls: [],
+  lastAnnouncement: '',
+  eligiblePrediction: null,
+  lockedOver: null,
+  lastOverResult: null,
+  myPredictions: [],
+  leaderboard: [],
+  leaderboardCycle: null,
+  leaderboardLoading: false,
+  leaderboardError: null,
+  chatMessages: [],
+  chatNextCursor: null,
+  chatHasMore: false,
+  chatLoading: false,
+  chatError: null,
+  inningsSummaries: [],
+  isShowingCachedScorecard: false,
+  cachedUpdatedAt: null,
+
+  resetMatch: (matchId) =>
+    set((state) => {
+      if (state.matchId === matchId && state.scoreboard) {
+        return {
+          connectionStatus: 'connecting',
+          lastError: null,
+        };
+      }
+      return {
+        matchId,
+        connectionStatus: 'connecting',
+        lastError: null,
+        lastSeq: 0,
+        lastLiveBallSeq: 0,
+        scoreboard: null,
+        balls: [],
+        lastAnnouncement: '',
+        eligiblePrediction: null,
+        lockedOver: null,
+        lastOverResult: null,
+        myPredictions: [],
+        leaderboard: [],
+        leaderboardCycle: null,
+        leaderboardLoading: true,
+        leaderboardError: null,
+        chatMessages: [],
+        chatNextCursor: null,
+        chatHasMore: false,
+        chatLoading: true,
+        chatError: null,
+        inningsSummaries: [],
+        isShowingCachedScorecard: false,
+        cachedUpdatedAt: null,
+      };
+    }),
+
+  setConnectionStatus: (status, error = null) =>
+    set({
+      connectionStatus: status,
+      lastError: error,
+    }),
+
+  setScoreboardSnapshot: (scoreboard) =>
+    set((state) => ({
+      scoreboard:
+        !state.scoreboard || scoreboard.lastSeq >= state.scoreboard.lastSeq
+          ? scoreboard
+          : state.scoreboard,
+    })),
+
+  applyBallEvent: (ball, options) => {
+    const state = get();
+    if (ball.seq <= state.lastSeq) {
+      return 'duplicate';
+    }
+
+    if (state.lastSeq > 0 && ball.seq > state.lastSeq + 1) {
+      return 'gap';
+    }
+
+    const isReplay = Boolean(options?.isReplay ?? ball.isReplay);
+    const enrichedBall: LiveBall = { ...ball, isReplay };
+    const updatedBalls = [enrichedBall, ...state.balls];
+    if (updatedBalls.length > MAX_FEED_BALLS) {
+      updatedBalls.length = MAX_FEED_BALLS;
+    }
+
+    const nextScoreboard = ball.scoreboard
+      ? ball.scoreboard
+      : state.scoreboard
+        ? {
+            ...state.scoreboard,
+            runs: ball.runsAfterBall,
+            wickets: ball.wicketsAfterBall,
+            overs: ball.oversAfterBall,
+            legalBalls: ball.legalBallsAfterBall,
+            lastSeq: ball.seq,
+            inningsNumber: ball.innings,
+            cycle: ball.cycle,
+          }
+        : null;
+
+    // Immediately lock the currently playing over client-side when its first delivery arrives.
+    const nextLockedOver: PredictionTarget = {
+      cycle: ball.cycle,
+      innings: ball.innings,
+      over: ball.over,
+    };
+
+    const nextEligiblePrediction =
+      state.eligiblePrediction &&
+      state.eligiblePrediction.cycle === ball.cycle &&
+      state.eligiblePrediction.innings === ball.innings &&
+      state.eligiblePrediction.over === ball.over
+        ? ball.over < 20
+          ? { cycle: ball.cycle, innings: ball.innings, over: ball.over + 1 }
+          : null
+        : state.eligiblePrediction;
+
+    const announcement =
+      !isReplay && (ball.isWicket || ball.isBoundarySix || ball.isBoundaryFour)
+        ? ball.isWicket
+          ? `Wicket! ${ball.scoreAfterBall} after ${ball.oversAfterBall} overs.`
+          : ball.isBoundarySix
+            ? `Six! ${ball.scoreAfterBall} after ${ball.oversAfterBall} overs.`
+            : `Four! ${ball.scoreAfterBall} after ${ball.oversAfterBall} overs.`
+        : '';
+
+    set({
+      lastSeq: ball.seq,
+      lastLiveBallSeq: isReplay ? state.lastLiveBallSeq : ball.seq,
+      balls: updatedBalls,
+      scoreboard: nextScoreboard,
+      lockedOver: nextLockedOver,
+      eligiblePrediction: nextEligiblePrediction,
+      ...(announcement ? { lastAnnouncement: announcement } : {}),
+    });
+
+    return 'applied';
+  },
+
+  applyBallBatch: (incoming, options) => {
+    if (incoming.length === 0) return;
+    const state = get();
+    const isReplay = Boolean(options?.isReplay);
+    const fresh: LiveBall[] = [];
+    let maxSeq = state.lastSeq;
+    for (const ball of incoming) {
+      if (ball.seq > maxSeq) {
+        maxSeq = ball.seq;
+        fresh.push({ ...ball, isReplay: isReplay || Boolean(ball.isReplay) });
+      }
+    }
+    if (fresh.length === 0) return;
+
+    const latest = fresh[fresh.length - 1]!;
+    const reversedFresh = fresh.slice().reverse();
+    const updatedBalls = [...reversedFresh, ...state.balls];
+    if (updatedBalls.length > MAX_FEED_BALLS) {
+      updatedBalls.length = MAX_FEED_BALLS;
+    }
+
+    const nextScoreboard = latest.scoreboard
+      ? latest.scoreboard
+      : state.scoreboard
+        ? {
+            ...state.scoreboard,
+            runs: latest.runsAfterBall,
+            wickets: latest.wicketsAfterBall,
+            overs: latest.oversAfterBall,
+            legalBalls: latest.legalBallsAfterBall,
+            lastSeq: latest.seq,
+            inningsNumber: latest.innings,
+            cycle: latest.cycle,
+          }
+        : null;
+
+    set({
+      lastSeq: maxSeq,
+      lastLiveBallSeq: isReplay ? state.lastLiveBallSeq : latest.seq,
+      balls: updatedBalls,
+      scoreboard: nextScoreboard,
+      lockedOver: {
+        cycle: latest.cycle,
+        innings: latest.innings,
+        over: latest.over,
+      },
+    });
+  },
+
+  setPredictionOpen: (target) =>
+    set((state) => {
+      // Clear stale predictions when a brand-new match cycle opens.
+      const cycleChanged =
+        state.leaderboardCycle !== null && target.cycle > state.leaderboardCycle;
+      return {
+        eligiblePrediction: target,
+        ...(cycleChanged
+          ? {
+              myPredictions: [],
+              lastOverResult: null,
+              lockedOver: null,
+            }
+          : {}),
+      };
+    }),
+
+  setPredictionLocked: (target) =>
+    set((state) => ({
+      lockedOver: target,
+      eligiblePrediction:
+        state.eligiblePrediction &&
+        state.eligiblePrediction.cycle === target.cycle &&
+        state.eligiblePrediction.innings === target.innings &&
+        state.eligiblePrediction.over === target.over
+          ? null
+          : state.eligiblePrediction,
+    })),
+
+  setOverResult: (result) =>
+    set({
+      lastOverResult: result,
+    }),
+
+  setMyPredictionState: (payload) =>
+    set({
+      eligiblePrediction:
+        payload.eligibleOver !== null
+          ? { cycle: payload.cycle, innings: payload.innings, over: payload.eligibleOver }
+          : null,
+      lockedOver:
+        payload.lockedOver !== null
+          ? { cycle: payload.cycle, innings: payload.innings, over: payload.lockedOver }
+          : null,
+      myPredictions: payload.predictions,
+    }),
+
+  upsertMyPrediction: (prediction) =>
+    set((state) => {
+      const idx = state.myPredictions.findIndex(
+        (p) =>
+          p.cycle === prediction.cycle &&
+          p.innings === prediction.innings &&
+          p.over === prediction.over,
+      );
+      if (idx === -1) {
+        return { myPredictions: [...state.myPredictions, prediction] };
+      }
+      const next = [...state.myPredictions];
+      next[idx] = prediction;
+      return { myPredictions: next };
+    }),
+
+  clearMyPredictions: () => set({ myPredictions: [] }),
+
+  setLeaderboard: (cycle, entries) =>
+    set({
+      leaderboardCycle: cycle,
+      leaderboard: entries,
+      leaderboardLoading: false,
+      leaderboardError: null,
+    }),
+
+  setLeaderboardLoading: (loading) => set({ leaderboardLoading: loading }),
+
+  setLeaderboardError: (error) =>
+    set({
+      leaderboardLoading: false,
+      leaderboardError: error,
+    }),
+
+  setChatHistory: (messages, nextCursor, hasMore) =>
+    set((state) => {
+      // Merge newest history with any already-received live WS messages, deduplicated by id.
+      const byId = new Map<string, ChatMessageItem>();
+      for (const m of messages) byId.set(m.id, m);
+      for (const m of state.chatMessages) byId.set(m.id, m);
+      const merged = [...byId.values()].sort(
+        (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+      );
+      return {
+        chatMessages: merged,
+        chatNextCursor: nextCursor,
+        chatHasMore: hasMore,
+        chatLoading: false,
+        chatError: null,
+      };
+    }),
+
+  prependChatHistory: (olderMessages, nextCursor, hasMore) =>
+    set((state) => {
+      const existingIds = new Set(state.chatMessages.map((m) => m.id));
+      const uniqueOlder = olderMessages.filter((m) => !existingIds.has(m.id));
+      return {
+        chatMessages: [...uniqueOlder, ...state.chatMessages],
+        chatNextCursor: nextCursor,
+        chatHasMore: hasMore,
+        chatLoading: false,
+      };
+    }),
+
+  appendChatMessage: (message) =>
+    set((state) => {
+      if (state.chatMessages.some((m) => m.id === message.id)) {
+        return state;
+      }
+      return {
+        chatMessages: [...state.chatMessages, message],
+      };
+    }),
+
+  setChatLoading: (loading) => set({ chatLoading: loading }),
+
+  setChatError: (error) =>
+    set({
+      chatLoading: false,
+      chatError: error,
+    }),
+
+  applyBallCommentary: (ballSeq, commentary, source = null) =>
+    set((state) => {
+      const idx = state.balls.findIndex((b) => b.seq === ballSeq);
+      if (idx === -1) {
+        return state;
+      }
+      const existing = state.balls[idx]!;
+      // Avoid duplicate/redundant updates if the same commentary is already attached.
+      if (existing.commentary === commentary && existing.commentarySource === source) {
+        return state;
+      }
+      const nextBalls = [...state.balls];
+      nextBalls[idx] = {
+        ...existing,
+        commentary,
+        commentarySource: source ?? existing.commentarySource ?? null,
+      };
+      return { balls: nextBalls };
+    }),
+
+  hydrateRecentCommentary: (items) =>
+    set((state) => {
+      if (items.length === 0 || state.balls.length === 0) {
+        return state;
+      }
+      const lookup = new Map(
+        items.filter((i) => i.commentary).map((i) => [i.seq, i]),
+      );
+      if (lookup.size === 0) {
+        return state;
+      }
+      let changed = false;
+      const nextBalls = state.balls.map((ball) => {
+        const hit = lookup.get(ball.seq);
+        if (hit && hit.commentary && hit.commentary !== ball.commentary) {
+          changed = true;
+          return {
+            ...ball,
+            commentary: hit.commentary,
+            commentarySource: hit.commentarySource ?? ball.commentarySource ?? null,
+          };
+        }
+        return ball;
+      });
+      return changed ? { balls: nextBalls } : state;
+    }),
+
+  setInningsSummaries: (summaries) => set({ inningsSummaries: summaries }),
+
+  upsertInningsSummary: (summary) =>
+    set((state) => {
+      const idx = state.inningsSummaries.findIndex(
+        (s) => s.cycle === summary.cycle && s.inningsNumber === summary.inningsNumber,
+      );
+      if (idx === -1) {
+        return { inningsSummaries: [...state.inningsSummaries, summary] };
+      }
+      const next = [...state.inningsSummaries];
+      next[idx] = summary;
+      return { inningsSummaries: next };
+    }),
+
+  setCachedScorecardFallback: (payload) =>
+    set((state) => {
+      if (state.scoreboard && state.scoreboard.lastSeq >= payload.lastSeq) {
+        return state;
+      }
+      return {
+        scoreboard: payload.scoreboard,
+        balls: state.balls.length > 0 ? state.balls : payload.balls,
+        lastSeq: Math.max(state.lastSeq, payload.lastSeq),
+        isShowingCachedScorecard: true,
+        cachedUpdatedAt: payload.updatedAt,
+      };
+    }),
+
+  clearCachedScorecardBanner: () =>
+    set({
+      isShowingCachedScorecard: false,
+      cachedUpdatedAt: null,
+    }),
+}));

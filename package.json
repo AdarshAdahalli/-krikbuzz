@@ -1,0 +1,54 @@
+{
+  "name": "krikbuzz-live",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Krikbuzz Live - Real-time cricket match centre monorepo",
+  "type": "module",
+  "workspaces": [
+    "shared",
+    "backend",
+    "frontend"
+  ],
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev": "npm run build --workspace=@krikbuzz/shared && concurrently -k -n SHARED,API,WEB -c yellow,green,cyan \"npm run dev --workspace=@krikbuzz/shared\" \"npm run dev --workspace=@krikbuzz/backend\" \"npm run dev --workspace=@krikbuzz/frontend\"",
+    "dev:frontend": "npm run build --workspace=@krikbuzz/shared && npm run dev --workspace=@krikbuzz/frontend",
+    "dev:backend": "npm run build --workspace=@krikbuzz/shared && npm run dev --workspace=@krikbuzz/backend",
+    "build": "npm run build --workspace=@krikbuzz/shared && npm run build --workspace=@krikbuzz/backend && npm run build --workspace=@krikbuzz/frontend",
+    "lint": "eslint .",
+    "typecheck": "npm run build --workspace=@krikbuzz/shared && npm run typecheck --workspace=@krikbuzz/shared && npm run typecheck --workspace=@krikbuzz/backend && npm run typecheck --workspace=@krikbuzz/frontend",
+    "test": "npm run build --workspace=@krikbuzz/shared && npm run test --workspace=@krikbuzz/shared && npm run test --workspace=@krikbuzz/backend && npm run test --workspace=@krikbuzz/frontend",
+    "format": "prettier --write \"**/*.{ts,tsx,js,mjs,cjs,json,css,md,yml,yaml}\"",
+    "format:check": "prettier --check \"**/*.{ts,tsx,js,mjs,cjs,json,css,md,yml,yaml}\"",
+    "db:generate": "npm run db:generate --workspace=@krikbuzz/backend",
+    "db:migrate": "npm run db:migrate --workspace=@krikbuzz/backend",
+    "db:seed": "npm run db:seed --workspace=@krikbuzz/backend",
+    "db:studio": "npm run db:studio --workspace=@krikbuzz/backend",
+    "auth:promote-admin": "npm run auth:promote-admin --workspace=@krikbuzz/backend",
+    "redis:up": "docker compose up -d redis",
+    "redis:down": "docker compose down",
+    "dev:multi": "npm run build --workspace=@krikbuzz/shared && concurrently -k -n API1,API2 -c green,blue \"npm run dev:instance1 --workspace=@krikbuzz/backend\" \"npm run dev:instance2 --workspace=@krikbuzz/backend\"",
+    "test:ws-load": "npm run test:ws-load --workspace=@krikbuzz/backend",
+    "test:ws-distributed": "npm run test:ws-distributed --workspace=@krikbuzz/backend"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.22.0",
+    "concurrently": "^9.1.2",
+    "eslint": "^9.22.0",
+    "eslint-config-prettier": "^10.1.1",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "eslint-plugin-react-refresh": "^0.4.19",
+    "globals": "^16.0.0",
+    "playwright": "^1.66.1",
+    "prettier": "^3.5.3",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.26.1"
+  },
+  "dependencies": {
+    "@neon/config": "^1.20.0",
+    "@neon/env": "^2.2.1"
+  }
+}
