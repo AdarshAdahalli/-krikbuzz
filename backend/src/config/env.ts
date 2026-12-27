@@ -24,6 +24,9 @@ const envSchema = z.object({
   VAPID_SUBJECT: z.string().optional().default('mailto:admin@krikbuzz-live.local'),
   OLLAMA_BASE_URL: z.string().default('http://localhost:11434'),
   OLLAMA_MODEL: z.string().default('qwen2.5:1.5b'),
+  CLOUDFLARE_ACCOUNT_ID: z.string().optional().default(''),
+  CLOUDFLARE_API_TOKEN: z.string().optional().default(''),
+  CLOUDFLARE_MODEL: z.string().default('@cf/meta/llama-3.1-8b-instruct-fp8-fast'),
   SIMULATOR_INTERVAL_MS: z.coerce.number().int().min(500).max(3000).default(2500),
   AI_PROVIDER: z.string().default('ollama'),
 });

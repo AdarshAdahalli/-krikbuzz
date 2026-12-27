@@ -110,11 +110,11 @@ export async function moderateChatMessage(
   } catch (err) {
     if (err instanceof AIProviderError) {
       logger.warn({ code: err.code, message: err.message }, 'AI chat moderation unavailable');
-      throw new AppError(
-        503,
-        'MODERATION_UNAVAILABLE',
-        'Chat moderation is temporarily unavailable. Please try again in a moment.',
-      );
+      const userMessage =
+        err.code === 'AI_RATE_LIMITED'
+          ? 'Chat moderation is busy right now. Please try again in a few seconds.'
+          : 'Chat moderation is temporarily unavailable. Please try again in a moment.';
+      throw new AppError(503, 'MODERATION_UNAVAILABLE', userMessage);
     }
     logger.error({ err }, 'Unexpected error during AI chat moderation');
     throw new AppError(

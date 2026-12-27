@@ -454,7 +454,7 @@ export class CommentaryQueue {
           this.queue.length === 0 &&
           !aiScheduler.hasHigherPriorityWaiting('low')
         ) {
-          void recoverRecentPendingCommentary('demo', 8).catch((err: unknown) => {
+          void recoverRecentPendingCommentary('demo', 4).catch((err: unknown) => {
             logger.debug({ err }, 'Periodic commentary recovery sweep failed');
           });
         }
