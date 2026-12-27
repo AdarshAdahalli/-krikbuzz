@@ -1,8 +1,11 @@
-import { AlertCircle, RefreshCw, Trophy } from 'lucide-react';
+import { useState } from 'react';
+import { AlertCircle, ChevronRight, RefreshCw, Trophy } from 'lucide-react';
 import { useAuthStore } from '../../store/useAuthStore';
 import type { LeaderboardRow } from '../../types/match';
+import { FanPredictionHistoryModal } from './FanPredictionHistoryModal';
 
 interface LeaderboardTableProps {
+  matchId?: string;
   entries: LeaderboardRow[];
   cycle: number | null;
   loading?: boolean;
@@ -35,6 +38,7 @@ function LeaderboardSkeleton() {
 }
 
 export function LeaderboardTable({
+  matchId = 'demo',
   entries,
   cycle,
   loading = false,
@@ -43,6 +47,7 @@ export function LeaderboardTable({
   onRetry,
 }: LeaderboardTableProps) {
   const currentUser = useAuthStore((s) => s.user);
+  const [selectedEntry, setSelectedEntry] = useState<LeaderboardRow | null>(null);
 
   return (
     <section
@@ -104,7 +109,17 @@ export function LeaderboardTable({
                 return (
                   <tr
                     key={entry.userId}
-                    className={
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`View settled prediction history for ${entry.name}`}
+                    onClick={() => setSelectedEntry(entry)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedEntry(entry);
+                      }
+                    }}
+                    className={`cursor-pointer transition hover:bg-[#38BDF8]/10 focus:bg-[#38BDF8]/15 focus:outline-none ${
                       isMe
                         ? 'bg-[#20D995]/10 text-[#F8FAFC]'
                         : entry.rank === 1
@@ -114,7 +129,7 @@ export function LeaderboardTable({
                             : entry.rank === 3
                               ? 'bg-orange-400/5 text-[#F8FAFC]'
                               : 'text-[#CBD5E1]'
-                    }
+                    }`}
                   >
                     <td className="py-2.5 pr-2">
                       <span
@@ -135,15 +150,28 @@ export function LeaderboardTable({
                     </td>
                     <td className="py-2.5 px-2 text-right text-[#94A3B8]">{entry.exactHits}</td>
                     <td className="py-2.5 pl-2 text-right font-bold text-[#20D995]">
-                      {entry.points}
+                      <span className="inline-flex items-center justify-end gap-1">
+                        {entry.points}
+                        <ChevronRight className="h-3.5 w-3.5 text-[#94A3B8]" aria-hidden="true" />
+                      </span>
                     </td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
+          <p className="mt-2.5 text-[11px] text-[#94A3B8]">
+            Select any fan row to view their settled prediction history.
+          </p>
         </div>
       )}
+
+      <FanPredictionHistoryModal
+        matchId={matchId}
+        entry={selectedEntry}
+        cycle={cycle}
+        onClose={() => setSelectedEntry(null)}
+      />
     </section>
   );
 }

@@ -114,6 +114,7 @@ export interface SerializedScoreboard {
     lockedOver: number | null;
     totalOvers: number;
     lastSeq: number;
+    allowFutureOvers?: boolean;
   };
 }
 
@@ -831,6 +832,7 @@ export async function simulateSingleDelivery(
               lockedOver: null,
               totalOvers: match.totalOvers,
               lastSeq: seq,
+              allowFutureOvers: env.ALLOW_FUTURE_OVER_PREDICTIONS,
             }
           : match.isAlwaysLive
             ? {
@@ -840,6 +842,7 @@ export async function simulateSingleDelivery(
                 lockedOver: null,
                 totalOvers: match.totalOvers,
                 lastSeq: seq,
+                allowFutureOvers: env.ALLOW_FUTURE_OVER_PREDICTIONS,
               }
             : {
                 cycle: cycle.cycleNumber,
@@ -848,6 +851,7 @@ export async function simulateSingleDelivery(
                 lockedOver: computation.overNumber,
                 totalOvers: match.totalOvers,
                 lastSeq: seq,
+                allowFutureOvers: env.ALLOW_FUTURE_OVER_PREDICTIONS,
               }
         : {
             cycle: cycle.cycleNumber,
@@ -860,6 +864,7 @@ export async function simulateSingleDelivery(
             }),
             totalOvers: match.totalOvers,
             lastSeq: seq,
+            allowFutureOvers: env.ALLOW_FUTURE_OVER_PREDICTIONS,
           };
 
       const scoreboard = buildScoreboard({
@@ -1003,6 +1008,7 @@ export async function getMatchScoreboardSnapshot(
         }),
         totalOvers: match.totalOvers,
         lastSeq: match.lastSeq,
+        allowFutureOvers: env.ALLOW_FUTURE_OVER_PREDICTIONS,
       }
     : undefined;
 

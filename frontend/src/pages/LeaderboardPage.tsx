@@ -45,6 +45,7 @@ export function LeaderboardPage() {
         </p>
       </div>
       <LeaderboardTable
+        matchId={matchId}
         entries={entries}
         cycle={cycle}
         loading={loading}

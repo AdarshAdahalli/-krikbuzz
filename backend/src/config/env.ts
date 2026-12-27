@@ -29,6 +29,11 @@ const envSchema = z.object({
   CLOUDFLARE_MODEL: z.string().default('@cf/meta/llama-3.1-8b-instruct-fp8-fast'),
   SIMULATOR_INTERVAL_MS: z.coerce.number().int().min(500).max(3000).default(2500),
   AI_PROVIDER: z.string().default('ollama'),
+  ALLOW_FUTURE_OVER_PREDICTIONS: z
+    .string()
+    .optional()
+    .default('false')
+    .transform((v) => v === 'true' || v === '1'),
 });
 
 export type AppEnv = z.infer<typeof envSchema>;

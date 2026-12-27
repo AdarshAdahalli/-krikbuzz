@@ -11,6 +11,7 @@ describe('PredictionPanel', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     useAuthStore.getState().clearSession();
+    useMatchStore.setState({ matchId: null, scoreboard: null });
     useMatchStore.getState().resetMatch('demo');
     useMatchStore.getState().setPredictionOpen({ cycle: 1, innings: 1, over: 6 });
   });
@@ -297,5 +298,198 @@ describe('PredictionPanel', () => {
     expect(useMatchStore.getState().eligiblePrediction).toEqual({ cycle: 1, innings: 1, over: 15 });
     expect(useMatchStore.getState().lockedOver).toEqual({ cycle: 1, innings: 1, over: 14 });
     expect(useMatchStore.getState().predictionSyncSeq).toBe(79);
+  });
+
+  it('renders Select Over dropdown with statuses and preserves manual future-over selection across live updates', async () => {
+    useAuthStore.getState().setSession({
+      token: 'jwt-test',
+      user: { id: 'u1', name: 'Test Fan', email: 'fan@example.com', role: 'FAN' },
+    });
+    const store = useMatchStore.getState();
+    store.resetMatch('demo');
+    store.setMyPredictionState({
+      cycle: 1,
+      innings: 1,
+      eligibleOver: 3,
+      lockedOver: 2,
+      totalOvers: 6,
+      lastSeq: 10,
+      allowFutureOvers: true,
+      predictions: [
+        {
+          id: 'p-5',
+          matchId: 'demo',
+          cycle: 1,
+          innings: 1,
+          over: 5,
+          bucket: '11+',
+          actualRuns: null,
+          actualBucket: null,
+          points: null,
+          isSettled: false,
+          settledAt: null,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+
+    vi.spyOn(predictionService, 'fetchMyPredictionState').mockResolvedValue({
+      matchId: 'demo',
+      cycle: 1,
+      innings: 1,
+      eligibleOver: 3,
+      lockedOver: 2,
+      totalOvers: 6,
+      lastSeq: 10,
+      allowFutureOvers: true,
+      predictions: [
+        {
+          id: 'p-5',
+          matchId: 'demo',
+          cycle: 1,
+          innings: 1,
+          over: 5,
+          bucket: '11+',
+          actualRuns: null,
+          actualBucket: null,
+          points: null,
+          isSettled: false,
+          settledAt: null,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+
+    const submitSpy = vi.spyOn(predictionService, 'submitMatchPrediction').mockResolvedValue({
+      id: 'p-4',
+      matchId: 'demo',
+      cycle: 1,
+      innings: 1,
+      over: 4,
+      bucket: '6-10',
+      actualRuns: null,
+      actualBucket: null,
+      points: null,
+      isSettled: false,
+      settledAt: null,
+      createdAt: new Date().toISOString(),
+    });
+
+    render(
+      <MemoryRouter>
+        <PredictionPanel matchId="demo" />
+      </MemoryRouter>,
+    );
+
+    const select = await screen.findByLabelText(/select over/i);
+    expect(select).toHaveValue('3');
+
+    const options = Array.from(select.querySelectorAll('option'));
+    expect(options.map((o) => o.textContent)).toEqual([
+      'Over 1 — Completed',
+      'Over 2 — In Progress',
+      'Over 3 — Available',
+      'Over 4 — Available',
+      'Over 5 — Already Predicted',
+      'Over 6 — Available',
+    ]);
+    expect(options[0]).toBeDisabled();
+    expect(options[1]).toBeDisabled();
+    expect(options[2]).not.toBeDisabled();
+    expect(options[3]).not.toBeDisabled();
+    expect(options[4]).toBeDisabled();
+    expect(options[5]).not.toBeDisabled();
+
+    // Manually select Over 4 and verify live update locking Over 3 preserves Over 4!
+    fireEvent.change(select, { target: { value: '4' } });
+    expect(select).toHaveValue('4');
+
+    useMatchStore.getState().setPredictionLocked({ cycle: 1, innings: 1, over: 3 }, 11);
+    useMatchStore.getState().setPredictionOpen({ cycle: 1, innings: 1, over: 4 }, 11);
+
+    await waitFor(() => {
+      expect(select).toHaveValue('4');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /6–10 runs/i }));
+    fireEvent.click(screen.getByRole('button', { name: /submit prediction/i }));
+
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledWith('demo', {
+        innings: 1,
+        over: 4,
+        bucket: '6-10',
+      });
+    });
+  });
+
+  it('disables future overs when allowFutureOvers is false', async () => {
+    useAuthStore.getState().setSession({
+      token: 'jwt-test',
+      user: { id: 'u1', name: 'Test Fan', email: 'fan@example.com', role: 'FAN' },
+    });
+    vi.spyOn(predictionService, 'fetchMyPredictionState').mockResolvedValue({
+      matchId: 'demo',
+      cycle: 1,
+      innings: 1,
+      eligibleOver: 2,
+      lockedOver: 1,
+      totalOvers: 4,
+      lastSeq: 5,
+      allowFutureOvers: false,
+      predictions: [],
+    });
+
+    render(
+      <MemoryRouter>
+        <PredictionPanel matchId="demo" />
+      </MemoryRouter>,
+    );
+
+    const select = await screen.findByLabelText(/select over/i);
+    await waitFor(() => {
+      expect(select.querySelectorAll('option')).toHaveLength(4);
+    });
+    const options = Array.from(select.querySelectorAll('option'));
+    expect(options[0]).toBeDisabled(); // Over 1 - In Progress
+    expect(options[1]).not.toBeDisabled(); // Over 2 - Available
+    expect(options[2]).toBeDisabled(); // Over 3 - Next Over Only
+    expect(options[3]).toBeDisabled(); // Over 4 - Next Over Only
+    expect(options[2]?.textContent).toContain('Next Over Only');
+  });
+
+  it('clears stale lastOverResult across innings and match cycle transitions', () => {
+    const store = useMatchStore.getState();
+    store.resetMatch('demo');
+    store.setOverResult({
+      cycle: 1,
+      innings: 1,
+      over: 20,
+      totalRuns: 14,
+      winningBucket: '11+',
+    });
+    expect(useMatchStore.getState().lastOverResult).not.toBeNull();
+
+    // Advancing to Innings 2 of the same cycle MUST clear Innings 1's lastOverResult.
+    store.setPredictionOpen({ cycle: 1, innings: 2, over: 1 }, 125);
+    expect(useMatchStore.getState().lastOverResult).toBeNull();
+
+    // Set Innings 2 result, then advance to Cycle 2 -> MUST clear as well.
+    store.setOverResult({
+      cycle: 1,
+      innings: 2,
+      over: 20,
+      totalRuns: 8,
+      winningBucket: '6-10',
+    });
+    store.applyAuthoritativePredictionWindow({
+      cycle: 2,
+      innings: 1,
+      eligibleOver: 1,
+      lockedOver: null,
+      totalOvers: 20,
+      lastSeq: 250,
+    });
+    expect(useMatchStore.getState().lastOverResult).toBeNull();
   });
 });

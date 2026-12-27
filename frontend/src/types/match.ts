@@ -20,6 +20,7 @@ export interface PredictionWindowState {
   lockedOver: number | null;
   totalOvers: number;
   lastSeq: number;
+  allowFutureOvers?: boolean;
 }
 
 export interface OverResultSummary {
@@ -53,6 +54,35 @@ export interface LeaderboardRow {
   predictionsCount: number;
   exactHits: number;
   adjacentHits: number;
+}
+
+export type PredictionHistoryResult = 'CORRECT' | 'ADJACENT' | 'INCORRECT' | 'VOIDED';
+
+export interface FanPredictionHistoryItem {
+  id: string;
+  innings: number;
+  over: number;
+  predictedBucket: PredictionBucket;
+  actualRuns: number | null;
+  actualBucket: PredictionBucket | null;
+  points: number;
+  result: PredictionHistoryResult;
+  settledAt: string | null;
+}
+
+export interface FanPredictionHistoryResponse {
+  matchId: string;
+  cycle: number;
+  userId: string;
+  name: string;
+  rank: number | null;
+  totalPoints: number;
+  totalSettled: number;
+  correctPredictions: number;
+  adjacentPredictions: number;
+  incorrectPredictions: number;
+  voidedPredictions: number;
+  history: FanPredictionHistoryItem[];
 }
 
 export interface ChatMessageItem {

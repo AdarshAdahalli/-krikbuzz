@@ -1,5 +1,9 @@
 import type { CreatePredictionRequest } from '@krikbuzz/shared';
-import type { LeaderboardRow, UserPredictionRecord } from '../types/match';
+import type {
+  FanPredictionHistoryResponse,
+  LeaderboardRow,
+  UserPredictionRecord,
+} from '../types/match';
 import { apiClient } from './apiClient';
 
 export interface MyPredictionStateResponse {
@@ -12,6 +16,7 @@ export interface MyPredictionStateResponse {
   currentOver?: number;
   ballsInCurrentOver?: number;
   lastSeq?: number;
+  allowFutureOvers?: boolean;
   predictions: UserPredictionRecord[];
 }
 
@@ -44,6 +49,16 @@ export async function fetchMyPredictionState(
 export async function fetchMatchLeaderboard(matchId: string): Promise<LeaderboardResponse> {
   const response = await apiClient.get<LeaderboardResponse>(
     `/matches/${encodeURIComponent(matchId)}/leaderboard`,
+  );
+  return response.data;
+}
+
+export async function fetchFanPredictionHistory(
+  matchId: string,
+  userId: string,
+): Promise<FanPredictionHistoryResponse> {
+  const response = await apiClient.get<FanPredictionHistoryResponse>(
+    `/matches/${encodeURIComponent(matchId)}/leaderboard/${encodeURIComponent(userId)}/history`,
   );
   return response.data;
 }

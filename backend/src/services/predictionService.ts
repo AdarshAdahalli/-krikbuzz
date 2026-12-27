@@ -1,6 +1,7 @@
 import { PredictionBucket as PrismaPredictionBucket, MatchStatus } from '@prisma/client';
 import { Prisma } from '@prisma/client';
 import type { CreatePredictionRequest, PredictionBucket } from '@krikbuzz/shared';
+import { env } from '../config/env.js';
 import { prisma } from '../config/prisma.js';
 import { BALLS_PER_OVER } from '../simulator/cricketEngine.js';
 import { AppError } from '../utils/appError.js';
@@ -55,6 +56,35 @@ export interface LeaderboardEntryDTO {
   predictionsCount: number;
   exactHits: number;
   adjacentHits: number;
+}
+
+export type PredictionHistoryResult = 'CORRECT' | 'ADJACENT' | 'INCORRECT' | 'VOIDED';
+
+export interface FanPredictionHistoryItemDTO {
+  id: string;
+  innings: number;
+  over: number;
+  predictedBucket: PredictionBucket;
+  actualRuns: number | null;
+  actualBucket: PredictionBucket | null;
+  points: number;
+  result: PredictionHistoryResult;
+  settledAt: string | null;
+}
+
+export interface FanPredictionHistoryDTO {
+  matchId: string;
+  cycle: number;
+  userId: string;
+  name: string;
+  rank: number | null;
+  totalPoints: number;
+  totalSettled: number;
+  correctPredictions: number;
+  adjacentPredictions: number;
+  incorrectPredictions: number;
+  voidedPredictions: number;
+  history: FanPredictionHistoryItemDTO[];
 }
 
 export interface PredictionEligibility {
@@ -133,7 +163,10 @@ export async function submitPrediction(
   userId: string,
   matchId: string,
   input: CreatePredictionRequest,
+  options?: { allowFutureOvers?: boolean },
 ): Promise<{ prediction: SerializedPrediction }> {
+  const allowFutureOvers = options?.allowFutureOvers ?? env.ALLOW_FUTURE_OVER_PREDICTIONS;
+
   return prisma.$transaction(
     async (tx) => {
       // Acquire the exact same match row lock as the simulator so over-start locking
@@ -221,6 +254,7 @@ export async function submitPrediction(
         lockedOver,
         totalOvers: match.totalOvers,
         lastSeq: match.lastSeq,
+        allowFutureOvers,
       };
 
       if (eligibleOver === null) {
@@ -241,7 +275,7 @@ export async function submitPrediction(
         );
       }
 
-      if (input.over > eligibleOver) {
+      if (!allowFutureOvers && input.over > eligibleOver) {
         throw new AppError(
           409,
           'OVER_NOT_OPEN',
@@ -302,7 +336,13 @@ export async function submitPrediction(
   );
 }
 
-export async function getUserPredictionState(userId: string, matchId: string) {
+export async function getUserPredictionState(
+  userId: string,
+  matchId: string,
+  options?: { allowFutureOvers?: boolean },
+) {
+  const allowFutureOvers = options?.allowFutureOvers ?? env.ALLOW_FUTURE_OVER_PREDICTIONS;
+
   return prisma.$transaction(async (tx) => {
     const match = await tx.match.findUnique({
       where: { id: matchId },
@@ -333,6 +373,7 @@ export async function getUserPredictionState(userId: string, matchId: string) {
         currentOver: 1,
         ballsInCurrentOver: 0,
         lastSeq: match.lastSeq,
+        allowFutureOvers,
         predictions: [] as SerializedPrediction[],
       };
     }
@@ -379,6 +420,7 @@ export async function getUserPredictionState(userId: string, matchId: string) {
       currentOver,
       ballsInCurrentOver,
       lastSeq: match.lastSeq,
+      allowFutureOvers,
       predictions: predictions.map((p) => serializePrediction(p, activeCycle.cycleNumber)),
     };
   });
@@ -481,6 +523,140 @@ export async function getMatchLeaderboard(
     matchId,
     cycle: cycle.cycleNumber,
     entries,
+  };
+}
+
+/**
+ * Returns strictly settled prediction history for a fan in the active (or specified) match cycle.
+ * Never exposes pending (`isSettled: false`) predictions, email addresses, or credentials.
+ */
+export async function getFanPredictionHistory(
+  matchId: string,
+  userId: string,
+  cycleNumber?: number,
+): Promise<FanPredictionHistoryDTO> {
+  const [match, user] = await Promise.all([
+    prisma.match.findUnique({
+      where: { id: matchId },
+      select: { id: true, currentCycleNumber: true },
+    }),
+    prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, name: true },
+    }),
+  ]);
+
+  if (!match) {
+    throw new AppError(404, 'MATCH_NOT_FOUND', `Match "${matchId}" not found`);
+  }
+  if (!user) {
+    throw new AppError(404, 'USER_NOT_FOUND', 'Fan not found');
+  }
+
+  const targetCycleNumber = cycleNumber ?? match.currentCycleNumber;
+  const cycle = await prisma.matchCycle.findUnique({
+    where: {
+      matchId_cycleNumber: {
+        matchId,
+        cycleNumber: targetCycleNumber,
+      },
+    },
+    select: { id: true, cycleNumber: true },
+  });
+
+  if (!cycle) {
+    return {
+      matchId,
+      cycle: targetCycleNumber,
+      userId: user.id,
+      name: user.name,
+      rank: null,
+      totalPoints: 0,
+      totalSettled: 0,
+      correctPredictions: 0,
+      adjacentPredictions: 0,
+      incorrectPredictions: 0,
+      voidedPredictions: 0,
+      history: [],
+    };
+  }
+
+  const [leaderboard, rows] = await Promise.all([
+    getMatchLeaderboard(matchId, cycle.cycleNumber),
+    prisma.prediction.findMany({
+      where: {
+        matchId,
+        userId,
+        cycleId: cycle.id,
+        isSettled: true,
+      },
+      orderBy: [{ inningsNumber: 'asc' }, { overNumber: 'asc' }],
+      select: {
+        id: true,
+        inningsNumber: true,
+        overNumber: true,
+        bucket: true,
+        actualRuns: true,
+        actualBucket: true,
+        points: true,
+        settledAt: true,
+      },
+    }),
+  ]);
+
+  const entry = leaderboard.entries.find((item) => item.userId === userId) ?? null;
+
+  let totalPoints = 0;
+  let correctPredictions = 0;
+  let adjacentPredictions = 0;
+  let incorrectPredictions = 0;
+  let voidedPredictions = 0;
+
+  const history: FanPredictionHistoryItemDTO[] = rows.map((row) => {
+    const isVoided = row.actualBucket === null;
+    const pts = isVoided ? 0 : (row.points ?? 0);
+    let result: PredictionHistoryResult;
+    if (isVoided) {
+      result = 'VOIDED';
+      voidedPredictions += 1;
+    } else if (pts === 10) {
+      result = 'CORRECT';
+      correctPredictions += 1;
+    } else if (pts === 3) {
+      result = 'ADJACENT';
+      adjacentPredictions += 1;
+    } else {
+      result = 'INCORRECT';
+      incorrectPredictions += 1;
+    }
+    totalPoints += pts;
+
+    return {
+      id: row.id,
+      innings: row.inningsNumber,
+      over: row.overNumber,
+      predictedBucket: fromPrismaBucket(row.bucket),
+      actualRuns: isVoided ? null : row.actualRuns,
+      actualBucket: row.actualBucket ? fromPrismaBucket(row.actualBucket) : null,
+      points: pts,
+      result,
+      settledAt: row.settledAt ? row.settledAt.toISOString() : null,
+    };
+  });
+
+  return {
+    matchId,
+    cycle: cycle.cycleNumber,
+    userId: user.id,
+    name: user.name,
+    rank: entry?.rank ?? null,
+    totalPoints,
+    totalSettled: history.length,
+    correctPredictions,
+    adjacentPredictions,
+    incorrectPredictions,
+    voidedPredictions,
+    history,
   };
 }
 

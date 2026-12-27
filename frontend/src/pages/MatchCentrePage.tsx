@@ -241,6 +241,7 @@ export function MatchCentrePage({ matchId = 'demo' }: MatchCentrePageProps) {
             {/* On mobile Predict tab also show live standings right underneath */}
             <div className="lg:hidden">
               <LeaderboardTable
+                matchId={matchId}
                 entries={leaderboard}
                 cycle={leaderboardCycle}
                 loading={leaderboardLoading}
@@ -253,6 +254,7 @@ export function MatchCentrePage({ matchId = 'demo' }: MatchCentrePageProps) {
             className={`hidden ${rightTab === 'leaderboard' ? 'lg:block' : 'lg:hidden'}`}
           >
             <LeaderboardTable
+              matchId={matchId}
               entries={leaderboard}
               cycle={leaderboardCycle}
               loading={leaderboardLoading}

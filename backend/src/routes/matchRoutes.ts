@@ -9,6 +9,7 @@ import {
 } from '../controllers/matchController.js';
 import {
   createPredictionHandler,
+  getFanPredictionHistoryHandler,
   getLeaderboardHandler,
   getMyPredictionsHandler,
 } from '../controllers/predictionController.js';
@@ -22,6 +23,7 @@ matchRouter.get('/matches/:id/scorecard', getMatchScorecardHandler);
 matchRouter.get('/matches/:id/summaries', getMatchSummariesHandler);
 matchRouter.get('/matches/:id/balls', getMatchBallsHandler);
 matchRouter.get('/matches/:id/leaderboard', getLeaderboardHandler);
+matchRouter.get('/matches/:id/leaderboard/:userId/history', getFanPredictionHistoryHandler);
 matchRouter.get('/matches/:id/predictions/me', authenticate, getMyPredictionsHandler);
 matchRouter.post('/matches/:id/predictions', authenticate, createPredictionHandler);
 matchRouter.get('/matches/:id/chat', getChatHistoryHandler);

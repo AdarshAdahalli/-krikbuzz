@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 import { createPredictionRequestSchema } from '@krikbuzz/shared';
 import {
+  getFanPredictionHistory,
   getMatchLeaderboard,
   getUserPredictionState,
   submitPrediction,
@@ -69,6 +70,26 @@ export async function getLeaderboardHandler(
   try {
     const matchId = getMatchIdParam(req);
     const result = await getMatchLeaderboard(matchId);
+    res.status(200).json(result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getFanPredictionHistoryHandler(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    const matchId = getMatchIdParam(req);
+    const rawUserId = req.params.userId;
+    const userId = typeof rawUserId === 'string' ? rawUserId.trim() : '';
+    if (!userId) {
+      throw new AppError(400, 'INVALID_USER_ID', 'User ID is required');
+    }
+
+    const result = await getFanPredictionHistory(matchId, userId);
     res.status(200).json(result);
   } catch (err) {
     next(err);

@@ -29,6 +29,15 @@ function isWindowNewerOrEqual(
   return incomingSeq >= currentSeq;
 }
 
+function isOverResultStale(
+  result: OverResultSummary | null,
+  cycle: number,
+  innings: number,
+): boolean {
+  if (!result) return false;
+  return cycle > result.cycle || (cycle === result.cycle && innings > result.innings);
+}
+
 export type ApplyBallOutcome = 'applied' | 'duplicate' | 'gap';
 
 interface MatchState {
@@ -42,6 +51,8 @@ interface MatchState {
   lastAnnouncement: string;
   eligiblePrediction: PredictionTarget | null;
   lockedOver: PredictionTarget | null;
+  allowFutureOvers: boolean;
+  totalOvers: number;
   predictionSyncSeq: number;
   lastOverResult: OverResultSummary | null;
   myPredictions: UserPredictionRecord[];
@@ -73,6 +84,7 @@ interface MatchState {
     lockedOver: number | null;
     totalOvers?: number;
     lastSeq?: number;
+    allowFutureOvers?: boolean;
     predictions: UserPredictionRecord[];
   }) => void;
   upsertMyPrediction: (prediction: UserPredictionRecord) => void;
@@ -115,6 +127,8 @@ export const useMatchStore = create<MatchState>((set, get) => ({
   lastAnnouncement: '',
   eligiblePrediction: null,
   lockedOver: null,
+  allowFutureOvers: false,
+  totalOvers: DEFAULT_TOTAL_OVERS,
   predictionSyncSeq: 0,
   lastOverResult: null,
   myPredictions: [],
@@ -150,6 +164,8 @@ export const useMatchStore = create<MatchState>((set, get) => ({
         lastAnnouncement: '',
         eligiblePrediction: null,
         lockedOver: null,
+        allowFutureOvers: false,
+        totalOvers: DEFAULT_TOTAL_OVERS,
         predictionSyncSeq: 0,
         lastOverResult: null,
         myPredictions: [],
@@ -184,9 +200,15 @@ export const useMatchStore = create<MatchState>((set, get) => ({
       const pw = scoreboard.predictionWindow;
       if (pw && isWindowNewerOrEqual(pw.lastSeq, state.predictionSyncSeq)) {
         const cycleChanged = state.leaderboardCycle !== null && pw.cycle > state.leaderboardCycle;
+        const clearResult =
+          cycleChanged || isOverResultStale(state.lastOverResult, pw.cycle, pw.innings);
         return {
           scoreboard: nextScoreboard,
           predictionSyncSeq: Math.max(state.predictionSyncSeq, pw.lastSeq),
+          totalOvers: pw.totalOvers || state.totalOvers,
+          ...(typeof pw.allowFutureOvers === 'boolean'
+            ? { allowFutureOvers: pw.allowFutureOvers }
+            : {}),
           eligiblePrediction:
             pw.eligibleOver !== null
               ? { cycle: pw.cycle, innings: pw.innings, over: pw.eligibleOver }
@@ -194,13 +216,22 @@ export const useMatchStore = create<MatchState>((set, get) => ({
           lockedOver:
             pw.lockedOver !== null
               ? { cycle: pw.cycle, innings: pw.innings, over: pw.lockedOver }
-              : cycleChanged
+              : cycleChanged || clearResult
                 ? null
                 : state.lockedOver,
-          ...(cycleChanged ? { myPredictions: [], lastOverResult: null } : {}),
+          ...(cycleChanged ? { myPredictions: [] } : {}),
+          ...(clearResult ? { lastOverResult: null } : {}),
         };
       }
-      return { scoreboard: nextScoreboard };
+      const clearResultFromScoreboard = isOverResultStale(
+        state.lastOverResult,
+        nextScoreboard.cycle,
+        nextScoreboard.inningsNumber,
+      );
+      return {
+        scoreboard: nextScoreboard,
+        ...(clearResultFromScoreboard ? { lastOverResult: null } : {}),
+      };
     }),
 
   applyBallEvent: (ball, options) => {
@@ -278,9 +309,11 @@ export const useMatchStore = create<MatchState>((set, get) => ({
       nextPredictionSyncSeq = Math.max(state.predictionSyncSeq, ball.seq);
     }
 
-    const cycleChanged =
-      state.leaderboardCycle !== null &&
-      ((pw?.cycle ?? ball.cycle) > state.leaderboardCycle);
+    const activeCycle = pw?.cycle ?? ball.cycle;
+    const activeInnings = pw?.innings ?? ball.innings;
+    const cycleChanged = state.leaderboardCycle !== null && activeCycle > state.leaderboardCycle;
+    const clearResult =
+      cycleChanged || isOverResultStale(state.lastOverResult, activeCycle, activeInnings);
 
     const announcement =
       !isReplay && (ball.isWicket || ball.isBoundarySix || ball.isBoundaryFour)
@@ -299,7 +332,12 @@ export const useMatchStore = create<MatchState>((set, get) => ({
       lockedOver: nextLockedOver,
       eligiblePrediction: nextEligiblePrediction,
       predictionSyncSeq: nextPredictionSyncSeq,
-      ...(cycleChanged ? { myPredictions: [], lastOverResult: null } : {}),
+      ...(pw?.totalOvers ? { totalOvers: pw.totalOvers } : {}),
+      ...(typeof pw?.allowFutureOvers === 'boolean'
+        ? { allowFutureOvers: pw.allowFutureOvers }
+        : {}),
+      ...(cycleChanged ? { myPredictions: [] } : {}),
+      ...(clearResult ? { lastOverResult: null } : {}),
       ...(announcement ? { lastAnnouncement: announcement } : {}),
     });
 
@@ -378,6 +416,13 @@ export const useMatchStore = create<MatchState>((set, get) => ({
       nextPredictionSyncSeq = Math.max(state.predictionSyncSeq, latest.seq);
     }
 
+    const batchCycle = pw?.cycle ?? latest.cycle;
+    const batchInnings = pw?.innings ?? latest.innings;
+    const batchCycleChanged =
+      state.leaderboardCycle !== null && batchCycle > state.leaderboardCycle;
+    const batchClearResult =
+      batchCycleChanged || isOverResultStale(state.lastOverResult, batchCycle, batchInnings);
+
     set({
       lastSeq: maxSeq,
       lastLiveBallSeq: isReplay ? state.lastLiveBallSeq : latest.seq,
@@ -386,6 +431,12 @@ export const useMatchStore = create<MatchState>((set, get) => ({
       lockedOver: nextLockedOver,
       eligiblePrediction: nextEligiblePrediction,
       predictionSyncSeq: nextPredictionSyncSeq,
+      ...(pw?.totalOvers ? { totalOvers: pw.totalOvers } : {}),
+      ...(typeof pw?.allowFutureOvers === 'boolean'
+        ? { allowFutureOvers: pw.allowFutureOvers }
+        : {}),
+      ...(batchCycleChanged ? { myPredictions: [] } : {}),
+      ...(batchClearResult ? { lastOverResult: null } : {}),
     });
   },
 
@@ -408,19 +459,21 @@ export const useMatchStore = create<MatchState>((set, get) => ({
       }
       const cycleChanged =
         state.leaderboardCycle !== null && target.cycle > state.leaderboardCycle;
+      const inningsAdvanced =
+        state.lockedOver !== null &&
+        target.cycle === state.lockedOver.cycle &&
+        target.innings > state.lockedOver.innings;
+      const clearResult =
+        cycleChanged || isOverResultStale(state.lastOverResult, target.cycle, target.innings);
       return {
         eligiblePrediction: target,
         predictionSyncSeq:
           sourceSeq !== undefined
             ? Math.max(state.predictionSyncSeq, sourceSeq)
             : state.predictionSyncSeq,
-        ...(cycleChanged
-          ? {
-              myPredictions: [],
-              lastOverResult: null,
-              lockedOver: null,
-            }
-          : {}),
+        ...(cycleChanged ? { myPredictions: [] } : {}),
+        ...(cycleChanged || inningsAdvanced ? { lockedOver: null } : {}),
+        ...(clearResult ? { lastOverResult: null } : {}),
       };
     }),
 
@@ -442,7 +495,7 @@ export const useMatchStore = create<MatchState>((set, get) => ({
         target.over >= state.eligiblePrediction.over
       ) {
         nextEligible =
-          target.over < DEFAULT_TOTAL_OVERS
+          target.over < state.totalOvers
             ? { cycle: target.cycle, innings: target.innings, over: target.over + 1 }
             : null;
       }
@@ -464,6 +517,8 @@ export const useMatchStore = create<MatchState>((set, get) => ({
       }
       const cycleChanged =
         state.leaderboardCycle !== null && window.cycle > state.leaderboardCycle;
+      const clearResult =
+        cycleChanged || isOverResultStale(state.lastOverResult, window.cycle, window.innings);
       return {
         eligiblePrediction:
           window.eligibleOver !== null
@@ -472,26 +527,45 @@ export const useMatchStore = create<MatchState>((set, get) => ({
         lockedOver:
           window.lockedOver !== null
             ? { cycle: window.cycle, innings: window.innings, over: window.lockedOver }
-            : cycleChanged
+            : cycleChanged || clearResult
               ? null
               : state.lockedOver,
+        totalOvers: window.totalOvers || state.totalOvers,
+        ...(typeof window.allowFutureOvers === 'boolean'
+          ? { allowFutureOvers: window.allowFutureOvers }
+          : {}),
         predictionSyncSeq: Math.max(state.predictionSyncSeq, window.lastSeq),
-        ...(cycleChanged ? { myPredictions: [], lastOverResult: null } : {}),
+        ...(cycleChanged ? { myPredictions: [] } : {}),
+        ...(clearResult ? { lastOverResult: null } : {}),
       };
     }),
 
   setOverResult: (result) =>
-    set({
-      lastOverResult: result,
+    set((state) => {
+      // Ignore delayed over results from an earlier cycle or innings.
+      if (
+        state.scoreboard &&
+        isOverResultStale(result, state.scoreboard.cycle, state.scoreboard.inningsNumber)
+      ) {
+        return state;
+      }
+      return { lastOverResult: result };
     }),
 
   setMyPredictionState: (payload) =>
     set((state) => {
       const isFresh = isWindowNewerOrEqual(payload.lastSeq, state.predictionSyncSeq);
       if (!isFresh) {
-        // Keep newer WebSocket eligibility; only merge user predictions from the REST response.
-        return { myPredictions: payload.predictions };
+        // Keep newer WebSocket eligibility; only merge user predictions (and server mode flag) from REST.
+        return {
+          myPredictions: payload.predictions,
+          ...(typeof payload.allowFutureOvers === 'boolean'
+            ? { allowFutureOvers: payload.allowFutureOvers }
+            : {}),
+          ...(payload.totalOvers ? { totalOvers: payload.totalOvers } : {}),
+        };
       }
+      const clearResult = isOverResultStale(state.lastOverResult, payload.cycle, payload.innings);
       return {
         eligiblePrediction:
           payload.eligibleOver !== null
@@ -501,11 +575,16 @@ export const useMatchStore = create<MatchState>((set, get) => ({
           payload.lockedOver !== null
             ? { cycle: payload.cycle, innings: payload.innings, over: payload.lockedOver }
             : null,
+        totalOvers: payload.totalOvers || state.totalOvers,
+        ...(typeof payload.allowFutureOvers === 'boolean'
+          ? { allowFutureOvers: payload.allowFutureOvers }
+          : {}),
         predictionSyncSeq:
           payload.lastSeq !== undefined
             ? Math.max(state.predictionSyncSeq, payload.lastSeq)
             : state.predictionSyncSeq,
         myPredictions: payload.predictions,
+        ...(clearResult ? { lastOverResult: null } : {}),
       };
     }),
 
